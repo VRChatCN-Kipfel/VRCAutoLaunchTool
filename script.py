@@ -1584,6 +1584,9 @@ class WebUIManager:
         ok, error, _ = await self._kill_registered_instance(pid, "webui_restart")
         if not ok and error != "进程不存在":
             return web.json_response({"ok": False, "error": error}, status=400)
+        # 入队后立即触发队列调度，否则队列无人处理
+        if hasattr(self.launcher, '_session') and self.launcher._session:
+            await self.launcher._session._schedule_queue()
         return web.json_response({"ok": True, "message": "已入队重启"})
 
     async def _api_config_get(self, _request):
@@ -2447,6 +2450,7 @@ class VRChatSession:
         await self._store.archive_all_old()
         await self._store.save_runtime_config()
         await self._store.enter_idle()
+        await self._schedule_queue()
         self._monitor.start()
         self._spawn(self._heartbeat())
         if self._cfg.webui_enable and AIOHTTP_AVAILABLE:
@@ -2554,6 +2558,7 @@ class VRChatSession:
                         "queued_at": time.time(),
                     })
                     logger.info(f"[QUEUE] 启动中，邀请已入队 ({qlen}/{self._cfg.queue_max})")
+                    await self._schedule_queue()
                     return
                 success = await self._launcher.launch_and_detect(
                     world_id, group_id, world_name, sender
