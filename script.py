@@ -1004,6 +1004,7 @@ class OSCManager:
             self._bridge.log_rx(pid, address, values)
         actions = self._engine.match(pid, address, values)
         for act in actions:
+            logger.info(f"[OSC RULE HIT] PID={pid} {address} {values} -> {act['address']} {act['values']}")
             task = asyncio.create_task(self._execute_delayed(act))
             task.add_done_callback(_log_task_exception)
 
