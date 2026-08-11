@@ -930,7 +930,7 @@ class OSCManager:
         for pid_str, raw in instances.items():
             try:
                 data = json.loads(raw)
-                if data.get("status") != STATUS_ACTIVE:
+                if data.get("status") not in (STATUS_ACTIVE, STATUS_CONNECTING):
                     continue
                 pid = int(pid_str)
                 osc = data.get("osc_config")
@@ -2540,7 +2540,7 @@ class VRChatSession:
                     world_id, group_id, world_name, sender
                 )
                 if self._cfg.osc_enable:
-                    pass  # OSC连接将在进入世界时建立
+                    self._spawn(self._osc.refresh())  # 立即建立OSC，CONNECTING也能收到/avatar/change
                 if success and self._cfg.exit_after_launch:
                     logger.info("[EXIT] EXIT_AFTER_LAUNCH=True，停止监听")
                     self._stop_event.set()  # 使用stop_event而非SystemExit
