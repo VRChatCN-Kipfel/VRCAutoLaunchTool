@@ -406,6 +406,16 @@ class OSCLoBridge:
     def __init__(self):
         self._pid_subs: Dict[int, Set[Any]] = defaultdict(set)
         self._global_subs: Set[Any] = set()
+        # 独立 OSC 流量转存日志（仅 DEBUG 等级时创建，所有收发都记录，控制台不输出）
+        self._traffic_logger = None
+        if logging.getLogger().getEffectiveLevel() <= logging.DEBUG:
+            self._traffic_logger = logging.getLogger('OSCTraffic')
+            self._traffic_logger.setLevel(logging.INFO)
+            self._traffic_logger.propagate = False
+            _th = logging.handlers.RotatingFileHandler(
+                'osc_traffic.log', maxBytes=10*1024*1024, backupCount=3, encoding='utf-8')
+            _th.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
+            self._traffic_logger.addHandler(_th)
 
     @staticmethod
     def _on_send_done(task):
@@ -432,10 +442,14 @@ class OSCLoBridge:
             subs.discard(ws)
 
     def log_rx(self, pid: int, addr: str, vals: list):
+        if self._traffic_logger:
+            self._traffic_logger.info(f"RX PID={pid} {addr} {vals}")
         msg = {"type": "osc_rx", "data": {"t": time.time(), "pid": pid, "addr": addr, "vals": vals}}
         self._broadcast(pid, msg)
 
     def log_tx(self, pid: int, addr: str, vals: list):
+        if self._traffic_logger:
+            self._traffic_logger.info(f"TX PID={pid} {addr} {vals}")
         msg = {"type": "osc_tx", "data": {"t": time.time(), "pid": pid, "addr": addr, "vals": vals}}
         self._broadcast(pid, msg)
 
