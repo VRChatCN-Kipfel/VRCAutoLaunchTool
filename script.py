@@ -1142,7 +1142,8 @@ class Launcher:
         self._store = store
 
     async def launch_and_detect(self, world_id: str, group_id: Optional[str],
-                               world_name: str, sender: str) -> bool:
+                               world_name: str, sender: str,
+                               source: str = "invite") -> bool:
         pre_raw = await self._store.r.get(RKEY_IDLE_BASELINE)
         if not pre_raw:
             logger.error("[ERROR] 无 idle_baseline，状态异常")
@@ -1196,7 +1197,7 @@ class Launcher:
                 "launch_url": launch_url,
                 "launch_time": launch_start,
                 "detect_time": time.time(),
-                "detect_method": result["method"],
+                "detect_method": "manual_restart" if source == "manual_restart" else result["method"],
                 "fps_limit": self._cfg.fps_limit,
                 "debug_mode": self._cfg.debug_mode,
                 "osc_config": osc_config,
@@ -1579,6 +1580,7 @@ class WebUIManager:
             "world_id": data.get("world_id", ""),
             "world_name": data.get("world_name", "Unknown"),
             "group_id": data.get("group_id"),
+            "source": "manual_restart",
             "queued_at": time.time(),
         })
         ok, error, _ = await self._kill_registered_instance(pid, "webui_restart")
@@ -2555,6 +2557,7 @@ class VRChatSession:
                         "world_id": world_id,
                         "world_name": world_name,
                         "group_id": group_id,
+                        "source": "invite",
                         "queued_at": time.time(),
                     })
                     logger.info(f"[QUEUE] 启动中，邀请已入队 ({qlen}/{self._cfg.queue_max})")
@@ -2633,7 +2636,8 @@ class VRChatSession:
                 return
             logger.info("[QUEUE] 规则通过，启动实例")
             await self._launcher.launch_and_detect(
-                world_id, group_id, world_name, sender
+                world_id, group_id, world_name, sender,
+                source=data.get("source", "invite"),
             )
             if self._cfg.osc_enable:
                 self._spawn(self._osc.refresh())
