@@ -406,6 +406,16 @@ class OSCLoBridge:
     def __init__(self):
         self._pid_subs: Dict[int, Set[Any]] = defaultdict(set)
         self._global_subs: Set[Any] = set()
+        # 独立 OSC 流量转存日志（仅 DEBUG 等级时创建，所有收发都记录，控制台不输出）
+        self._traffic_logger = None
+        if logging.getLogger().getEffectiveLevel() <= logging.DEBUG:
+            self._traffic_logger = logging.getLogger('OSCTraffic')
+            self._traffic_logger.setLevel(logging.INFO)
+            self._traffic_logger.propagate = False
+            _th = logging.handlers.RotatingFileHandler(
+                'osc_traffic.log', maxBytes=10*1024*1024, backupCount=3, encoding='utf-8')
+            _th.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
+            self._traffic_logger.addHandler(_th)
 
     @staticmethod
     def _on_send_done(task):
@@ -432,10 +442,14 @@ class OSCLoBridge:
             subs.discard(ws)
 
     def log_rx(self, pid: int, addr: str, vals: list):
+        if self._traffic_logger:
+            self._traffic_logger.info(f"RX PID={pid} {addr} {vals}")
         msg = {"type": "osc_rx", "data": {"t": time.time(), "pid": pid, "addr": addr, "vals": vals}}
         self._broadcast(pid, msg)
 
     def log_tx(self, pid: int, addr: str, vals: list):
+        if self._traffic_logger:
+            self._traffic_logger.info(f"TX PID={pid} {addr} {vals}")
         msg = {"type": "osc_tx", "data": {"t": time.time(), "pid": pid, "addr": addr, "vals": vals}}
         self._broadcast(pid, msg)
 
@@ -621,6 +635,8 @@ class StateStore:
             "launch_start": time.time(),
             "target_world_id": world_id,
         })
+        # 先删除旧状态（enter_idle 用普通 set 写入 idle，nx=True 会因 key 已存在而失败）
+        await self.r.delete(RKEY_LAUNCH_STATE)
         result = await self.r.set(RKEY_LAUNCH_STATE, launch_data, nx=True, ex=60)
         return result is not None
 
@@ -872,6 +888,10 @@ class OSCManager:
                 from pythonosc.osc_packet import OscPacket
                 packet = OscPacket(data)
                 for message in packet.messages:
+                    # python-osc >= 1.9: OscPacket.messages 返回 TimedMessage 包装
+                    # （含 .message 内部对象）；旧版直接返回 OscMessage
+                    if hasattr(message, "message"):
+                        message = message.message
                     self._on_message(self.pid, message.address, list(message.params))
             except Exception as e:
                 logger.warning(f"[OSC] 解析失败 PID={self.pid}: {e}")
@@ -930,7 +950,7 @@ class OSCManager:
         for pid_str, raw in instances.items():
             try:
                 data = json.loads(raw)
-                if data.get("status") != STATUS_ACTIVE:
+                if data.get("status") not in (STATUS_ACTIVE, STATUS_CONNECTING):
                     continue
                 pid = int(pid_str)
                 osc = data.get("osc_config")
@@ -986,6 +1006,7 @@ class OSCManager:
             self._bridge.log_rx(pid, address, values)
         actions = self._engine.match(pid, address, values)
         for act in actions:
+            logger.info(f"[OSC RULE HIT] PID={pid} {address} {values} -> {act['address']} {act['values']}")
             task = asyncio.create_task(self._execute_delayed(act))
             task.add_done_callback(_log_task_exception)
 
@@ -1123,7 +1144,8 @@ class Launcher:
         self._store = store
 
     async def launch_and_detect(self, world_id: str, group_id: Optional[str],
-                               world_name: str, sender: str) -> bool:
+                               world_name: str, sender: str,
+                               source: str = "invite") -> bool:
         pre_raw = await self._store.r.get(RKEY_IDLE_BASELINE)
         if not pre_raw:
             logger.error("[ERROR] 无 idle_baseline，状态异常")
@@ -1177,7 +1199,7 @@ class Launcher:
                 "launch_url": launch_url,
                 "launch_time": launch_start,
                 "detect_time": time.time(),
-                "detect_method": result["method"],
+                "detect_method": "manual_restart" if source == "manual_restart" else result["method"],
                 "fps_limit": self._cfg.fps_limit,
                 "debug_mode": self._cfg.debug_mode,
                 "osc_config": osc_config,
@@ -1560,11 +1582,15 @@ class WebUIManager:
             "world_id": data.get("world_id", ""),
             "world_name": data.get("world_name", "Unknown"),
             "group_id": data.get("group_id"),
+            "source": "manual_restart",
             "queued_at": time.time(),
         })
         ok, error, _ = await self._kill_registered_instance(pid, "webui_restart")
         if not ok and error != "进程不存在":
             return web.json_response({"ok": False, "error": error}, status=400)
+        # 入队后立即触发队列调度，否则队列无人处理
+        if hasattr(self.launcher, '_session') and self.launcher._session:
+            await self.launcher._session._schedule_queue()
         return web.json_response({"ok": True, "message": "已入队重启"})
 
     async def _api_config_get(self, _request):
@@ -2385,6 +2411,15 @@ setInterval(()=>{
     document.getElementById('uptime').textContent = `${h}:${m}:${sec}`;
 },1000);
 
+// 实例列表轮询（3秒）：刷新卡片 + 状态分布 + 队列数
+setInterval(()=>{
+    fetch('/api/instances').then(r=>r.json()).then(d=>{
+        renderInstances(d.instances);
+        updateDist(d.instances, d.queued, d.launch_state);
+        document.getElementById('queue-count').textContent = d.queued?.length || 0;
+    }).catch(()=>{});
+},3000);
+
 // 初始化
 initCharts();
 </script>
@@ -2428,6 +2463,7 @@ class VRChatSession:
         await self._store.archive_all_old()
         await self._store.save_runtime_config()
         await self._store.enter_idle()
+        await self._schedule_queue()
         self._monitor.start()
         self._spawn(self._heartbeat())
         if self._cfg.webui_enable and AIOHTTP_AVAILABLE:
@@ -2532,15 +2568,17 @@ class VRChatSession:
                         "world_id": world_id,
                         "world_name": world_name,
                         "group_id": group_id,
+                        "source": "invite",
                         "queued_at": time.time(),
                     })
                     logger.info(f"[QUEUE] 启动中，邀请已入队 ({qlen}/{self._cfg.queue_max})")
+                    await self._schedule_queue()
                     return
                 success = await self._launcher.launch_and_detect(
                     world_id, group_id, world_name, sender
                 )
                 if self._cfg.osc_enable:
-                    pass  # OSC连接将在进入世界时建立
+                    self._spawn(self._osc.refresh())  # 立即建立OSC，CONNECTING也能收到/avatar/change
                 if success and self._cfg.exit_after_launch:
                     logger.info("[EXIT] EXIT_AFTER_LAUNCH=True，停止监听")
                     self._stop_event.set()  # 使用stop_event而非SystemExit
@@ -2609,7 +2647,8 @@ class VRChatSession:
                 return
             logger.info("[QUEUE] 规则通过，启动实例")
             await self._launcher.launch_and_detect(
-                world_id, group_id, world_name, sender
+                world_id, group_id, world_name, sender,
+                source=data.get("source", "invite"),
             )
             if self._cfg.osc_enable:
                 self._spawn(self._osc.refresh())
@@ -2621,8 +2660,8 @@ class VRChatSession:
         self._spawn(self._process_queue(0))
 
     async def _monitor_connecting_timeout(self, pid: int) -> None:
-        """监控CONNECTING状态超时（120秒）"""
-        timeout = 120
+        """监控CONNECTING状态超时（180秒，含网络波动余量）"""
+        timeout = 180
         
         while True:
             await asyncio.sleep(5)
