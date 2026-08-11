@@ -872,6 +872,10 @@ class OSCManager:
                 from pythonosc.osc_packet import OscPacket
                 packet = OscPacket(data)
                 for message in packet.messages:
+                    # python-osc >= 1.9: OscPacket.messages 返回 TimedMessage 包装
+                    # （含 .message 内部对象）；旧版直接返回 OscMessage
+                    if hasattr(message, "message"):
+                        message = message.message
                     self._on_message(self.pid, message.address, list(message.params))
             except Exception as e:
                 logger.warning(f"[OSC] 解析失败 PID={self.pid}: {e}")
