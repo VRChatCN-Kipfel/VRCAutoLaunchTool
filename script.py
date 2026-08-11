@@ -2411,6 +2411,15 @@ setInterval(()=>{
     document.getElementById('uptime').textContent = `${h}:${m}:${sec}`;
 },1000);
 
+// 实例列表轮询（3秒）：刷新卡片 + 状态分布 + 队列数
+setInterval(()=>{
+    fetch('/api/instances').then(r=>r.json()).then(d=>{
+        renderInstances(d.instances);
+        updateDist(d.instances, d.queued, d.launch_state);
+        document.getElementById('queue-count').textContent = d.queued?.length || 0;
+    }).catch(()=>{});
+},3000);
+
 // 初始化
 initCharts();
 </script>
