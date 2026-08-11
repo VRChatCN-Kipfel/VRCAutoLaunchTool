@@ -635,6 +635,8 @@ class StateStore:
             "launch_start": time.time(),
             "target_world_id": world_id,
         })
+        # 先删除旧状态（enter_idle 用普通 set 写入 idle，nx=True 会因 key 已存在而失败）
+        await self.r.delete(RKEY_LAUNCH_STATE)
         result = await self.r.set(RKEY_LAUNCH_STATE, launch_data, nx=True, ex=60)
         return result is not None
 
