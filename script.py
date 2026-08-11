@@ -2651,8 +2651,8 @@ class VRChatSession:
         self._spawn(self._process_queue(0))
 
     async def _monitor_connecting_timeout(self, pid: int) -> None:
-        """监控CONNECTING状态超时（120秒）"""
-        timeout = 120
+        """监控CONNECTING状态超时（180秒，含网络波动余量）"""
+        timeout = 180
         
         while True:
             await asyncio.sleep(5)
